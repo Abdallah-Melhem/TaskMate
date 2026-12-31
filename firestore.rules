@@ -1,0 +1,160 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users
+// Document ID: {userId} (must match the authenticated user's Firebase Auth UID)
+// Fields:
+//   - name: string (required, non-empty, <= 120 chars) - user display name
+//   - email: string (required, non-empty, <= 254 chars, valid email format) - user email (PII)
+//   - createdAt: timestamp (required, immutable after create) - account creation timestamp
+//
+// Collection: tasks
+// Document ID: {taskId} (auto-generated document ID)
+// Fields:
+//   - userId: string (required, must equal request.auth.uid, immutable after create) - task owner UID
+//   - title: string (required, non-empty, <= 200 chars) - task title
+//   - description: string (required, can be empty, <= 2000 chars) - task details
+//   - category: string (required, one of ['Assignment', 'Exam', 'Project', 'Personal'])
+//   - priority: string (required, one of ['Low', 'Medium', 'High'])
+//   - dueDate: timestamp (required) - when the task is due
+//   - isCompleted: bool (required) - completion status
+//   - createdAt: timestamp (required, immutable after create) - task creation timestamp
+//
+// Required Client Query Pattern:
+//   Queries against `tasks` MUST filter by the signed-in user:
+//   FirebaseFirestore.instance
+//     .collection('tasks')
+//     .where('userId', isEqualTo: FirebaseAuth.instance.currentUser!.uid)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from a signed-in user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the signed-in user matches a document ID (used for users/{userId})
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the signed-in user owns an existing task document
+    function isTaskOwner() {
+      return isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // Ensure the document contains all required fields
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Ensure the document contains NO extraneous/unknown fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that a field is a string with length within [minLen, maxLen]
+    function isValidString(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate basic email format
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Ensure the listed fields cannot be modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let allowedFields = ['name', 'email', 'createdAt'];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.email, 1, 254) &&
+        isValidEmail(data.email) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      let allowedFields = [
+        'userId',
+        'title',
+        'description',
+        'category',
+        'priority',
+        'dueDate',
+        'isCompleted',
+        'createdAt'
+      ];
+      let allowedCategories = ['Assignment', 'Exam', 'Project', 'Personal'];
+      let allowedPriorities = ['Low', 'Medium', 'High'];
+
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        isValidString(data.title, 1, 200) &&
+        isValidString(data.description, 0, 2000) &&
+        data.category is string &&
+        data.category in allowedCategories &&
+        data.priority is string &&
+        data.priority in allowedPriorities &&
+        data.dueDate is timestamp &&
+        data.isCompleted is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users collection: private profile containing PII (email)
+    // Users can only read, create, and update their own document.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if false;
+    }
+
+    // Tasks collection: personal study/work tasks scoped to userId
+    // Users can only read, create, update, and delete their own tasks.
+    match /tasks/{taskId} {
+      allow read: if isTaskOwner();
+      allow create: if isAuthenticated() && isValidTask(request.resource.data);
+      allow update: if isTaskOwner() &&
+        isValidTask(request.resource.data) &&
+        areImmutableFieldsUnchanged(['userId', 'createdAt']);
+      allow delete: if isTaskOwner();
+    }
+
+    // Default deny all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

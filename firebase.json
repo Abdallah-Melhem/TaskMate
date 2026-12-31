@@ -1,0 +1,24 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "taskmate-83f55",
+          "appId": "1:707729413842:android:e8d8047a29f9e895abff0b",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "taskmate-83f55",
+          "configurations": {
+            "android": "1:707729413842:android:e8d8047a29f9e895abff0b"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}
